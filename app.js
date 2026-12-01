@@ -19,7 +19,7 @@ const CFG = {
 };
 const sb = createClient(CFG.url, CFG.key);
 
-const APP_VER='v114.0';
+const APP_VER='v114.1';
 
 /* =====================================================================
    ESTADO
@@ -438,11 +438,42 @@ function reportsFatura(nome,k){
     lancamentoNoCiclo(l,nome,k) && l.tipo!=='Entrada');
 }
 const faturaFechada = (nome,k) => D.faturas_fechadas.find(f=>f.cartao===nome && f.competencia===k) || null;
+/* Responsabilidade do lançamento é independente do meio de pagamento.
+   Terceiros cadastrados separadamente não estão na base viva; os marcados
+   diretamente em compras/ajustes/parcelas estão, e precisam ser retirados
+   apenas da parte própria, sem desaparecer do total do banco. */
+function responsavelTerceiro(pessoa){
+  const q=String(pessoa||'').trim().toLocaleLowerCase('pt-BR');
+  return !!q && !['casal','maria','jéssica','jessica'].includes(q);
+}
+function terceirosDiretosFatura(nome,k){
+  const linha=(l,origem)=>({id:l.id,pessoa:l.quem||l.responsavel,
+    descricao:l.descricao,valor:(l.tipo==='Entrada'?-1:1)*Number(l.valor??l.valor_parcela),
+    origem,competencia:mLabel(k)});
+  return [
+    ...comprasAVista(nome,k).filter(l=>responsavelTerceiro(l.quem)).map(l=>linha(l,'avulso')),
+    ...creditosCartao(nome,k).filter(l=>responsavelTerceiro(l.quem)).map(l=>linha(l,'credito')),
+    ...ajustesFatura(nome,k).filter(l=>responsavelTerceiro(l.quem)).map(l=>linha(l,'ajuste')),
+    ...D.parcelamentos.filter(p=>p.cartao===nome && parcelaCaiEm(p,k) &&
+      responsavelTerceiro(p.responsavel)).map(p=>linha(p,'parcela'))
+  ];
+}
+function terceirosBaseViva(nome,k,real){
+  const diretos=terceirosDiretosFatura(nome,k);
+  // Um pagamento declarado é a parte própria; só os créditos/ajustes
+  // efetivamente aplicados por cima dele precisam ser reatribuídos.
+  const aplicados=real ? new Set([
+    ...real.creditos.map(l=>l.id),
+    ...ajustesFatura(nome,k).filter(l=>ajusteConta(l,real)).map(l=>l.id)
+  ]) : null;
+  return somaValores(aplicados?diretos.filter(t=>
+    (t.origem==='credito'||t.origem==='ajuste') && aplicados.has(t.id)):diretos);
+}
 function faturaCartaoViva(nome,k){
   const real=faturaLancada(nome,k);
   const base = real ? real.valor
     : (faturaCalculada(nome,k) - somaValores(creditosCartao(nome,k)) + somaValores(comprasAVista(nome,k)));
-  return base + somaAjustesFatura(nome,k,real);
+  return Math.round((base + somaAjustesFatura(nome,k,real) - terceirosBaseViva(nome,k,real))*100)/100;
 }
 function faturaBancoInformada(nome,k){
   const c=D.cartoes.find(x=>x.nome===nome);
@@ -477,8 +508,11 @@ function temaCartao(c, bbIndex=0){
 }
 function terceirosCartaoMes(nome,k){
   // Sem competência definida, um terceiro não pode aparecer em todas as faturas.
-  return D.terceiros.filter(t=>t.cartao===nome && t.competencia===mLabel(k))
-    .reduce((s,t)=>s+ +t.valor,0);
+  const snap=faturaFechada(nome,k);
+  const separados=snap ? (snap.composicao?.terceiros||[]) :
+    D.terceiros.filter(t=>t.cartao===nome && t.competencia===mLabel(k));
+  const diretos=snap ? (snap.composicao?.terceiros_diretos||[]) : terceirosDiretosFatura(nome,k);
+  return Math.round((somaValores(separados)+somaValores(diretos))*100)/100;
 }
 function totalVisualCartao(nome,k){
   const fechada=faturaFechada(nome,k);
@@ -1034,14 +1068,14 @@ function composicaoFatura(nome,k){
   const ajustes=ajustesFatura(nome,k).map(l=>({
     id:l.id,data:l.data,descricao:l.descricao,valor:+l.valor,tipo:l.tipo
   }));
-  return {parcelas,assinaturas,avulsos,reports,terceiros,ajustes};
+  return {parcelas,assinaturas,avulsos,reports,terceiros,ajustes,terceiros_diretos:terceirosDiretosFatura(nome,k)};
 }
 async function congelarFatura(nome,k,valorForcado){
   if(DEMO_MODE){toast('Modo demo: nenhuma alteração é salva.',3000);return null;}
   if(FALTANDO.includes('faturas_fechadas')) return null;
   const existente=faturaFechada(nome,k); if(existente) return existente;
   const ciclo=cicloDe(nome,k), jan=janelaFatura(nome,k), comp=composicaoFatura(nome,k);
-  const terc=comp.terceiros.reduce((s,x)=>s+ +x.valor,0);
+  const terc=somaValores(comp.terceiros)+somaValores(comp.terceiros_diretos||[]);
   const rep=comp.reports.reduce((s,x)=>s+ +x.valor,0);
   const valores=repartirFatura({
     banco:faturaBancoInformada(nome,k),terceiros:terc,reports:rep,
@@ -2395,7 +2429,7 @@ function vLanc(){
   const camposNormal = `
     <div class="fld"><label>Categoria</label><select id="l_c" onchange="lancCampos()">${CATS.map(c=>`<option>${c}</option>`).join('')}</select></div>
     <div class="fld"><label>Tipo</label><select id="l_t" onchange="lancCampos()"><option>Saída</option><option>Entrada</option></select></div>
-    <div class="fld"><label>Quem</label><select id="l_q">${['Casal','Maria','Jéssica'].map(q=>`<option>${q}</option>`).join('')}</select></div>
+    <div class="fld"><label>Quem</label><select id="l_q">${[...new Set(['Casal','Maria','Jéssica',...D.terceiros.map(t=>t.pessoa),...D.lancamentos.map(l=>l.quem)].filter(Boolean))].map(q=>`<option>${esc(q)}</option>`).join('')}</select></div>
     <div class="fld"><label>Valor total</label><input type="number" step="0.01" id="l_v" placeholder="0,00"
       oninput="lancParcelasAtualiza(false)"></div>
     <div class="fld"><label id="l_cart_lbl">Pago com${$('l_c')&&$('l_c').value==='Cartão'?' *':''}</label><select id="l_cart"
@@ -5262,15 +5296,18 @@ function vFatura(){
       a:{id:a.id,descricao:a.descricao,valor:a.valor,dia:a.dia},vz:+a.vz,auto:+a.auto,
       ex:a.manual?{vezes:a.vz}:null
     })) : assinaturasDaFatura(n,comp);
-  const terceiros = snap ? (snap.composicao?.terceiros||[]) :
-    D.terceiros.filter(t=>t.cartao===n &&
-      t.competencia===mLabel(comp));
+  const terceiros = [
+    ...(snap ? (snap.composicao?.terceiros||[]) :
+      D.terceiros.filter(t=>t.cartao===n && t.competencia===mLabel(comp))),
+    ...(snap ? (snap.composicao?.terceiros_diretos||[]) : terceirosDiretosFatura(n,comp))
+  ];
   /* A lista tem que bater com a conta de "Sua parte": compras à vista (somam)
      e créditos no cartão (abatem). Ficam de fora o total declarado e os
      ajustes, que têm painel próprio, e o Reports, que é dinheiro protegido
      e ganhou lista separada — antes aparecia aqui como se fosse compra
      de vocês, e a lista não fechava com o valor usado. */
-  const avulsos = snap ? (snap.composicao?.avulsos||[]) : itensAvistaFatura(n,comp);
+  const idsTerceirosDiretos=new Set(terceiros.filter(t=>t.origem==='avulso'||t.origem==='credito').map(t=>t.id));
+  const avulsos = (snap ? (snap.composicao?.avulsos||[]) : itensAvistaFatura(n,comp)).filter(l=>!idsTerceirosDiretos.has(l.id));
   const reportsCart = snap ? (snap.composicao?.reports||[]) : reportsFatura(n,comp);
   const somaAvulsos = avulsos.reduce((s,l)=>s+(l.tipo==='Entrada'? -(+l.valor) : +l.valor),0);
   const somaReportsCart = reportsCart.reduce((s,l)=>s+ +l.valor,0);
@@ -5288,7 +5325,7 @@ function vFatura(){
 
   /* O total modelado serve para explicar/projetar; o informado pelo banco,
      quando existe, é o número oficial usado no orçamento. */
-  const totalModelado=faturaCartaoViva(n,comp)+somaTerc+somaReports;
+  const totalModelado=snap ? +snap.total_real : faturaCartaoViva(n,comp)+somaTerc+somaReports;
   const totalBanco=snap && snap.total_real!=null ? +snap.total_real
     : (bancoInformado!=null ? bancoInformado : totalModelado);
   const divergencia=bancoInformado!=null ? +(bancoInformado-totalModelado).toFixed(2) : null;
@@ -6765,7 +6802,7 @@ if('serviceWorker' in navigator)
         recarregou=true;
         window.location.reload();
       });
-      const reg=await navigator.serviceWorker.register('./sw.js?v=114.0',{updateViaCache:'none'});
+      const reg=await navigator.serviceWorker.register('./sw.js?v=114.1',{updateViaCache:'none'});
       await reg.update();
     }catch(e){}
   });
