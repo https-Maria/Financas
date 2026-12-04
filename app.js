@@ -285,16 +285,15 @@ function mesesEntre(a,b){const[ay,am]=a.split('-').map(Number),[by,bm]=b.split('
 function temFaturaDeclarada(nome,k){
   return D.lancamentos.some(l=>
     ym(l.data)===k && !l.protegido && (l.cartao||'')===nome &&
-    l.tipo!=='Entrada' && (l.categoria==='Cartão' || /fatura/i.test(l.descricao||'')));
+    l.tipo!=='Entrada' && l.categoria==='Cartão');
 }
 function lancamentoNoCiclo(l,nome,k){
-  if(l.competencia_fatura && /^\d{4}-\d{2}$/.test(l.competencia_fatura))
-    return l.competencia_fatura===k;
-  /* Histórico já lançado não é realocado por uma regra nova. Em faturas
-     abertas/futuras, a data da compra é encaixada na janela real do ciclo. */
+  /* A fotografia tem prioridade sobre datas e competências reeditadas. */
   const congelada=D.faturas_fechadas.find(f=>f.cartao===nome &&
     ['avulsos','reports','ajustes'].some(key=>(f.composicao?.[key]||[]).some(x=>x.id===l.id)));
   if(congelada) return congelada.competencia===k;
+  if(l.competencia_fatura && /^\d{4}-\d{2}$/.test(l.competencia_fatura))
+    return l.competencia_fatura===k;
   const j=janelaFatura(nome,k);
   if(!j) return !D.ciclos.some(c=>c.cartao===nome) && ym(l.data)===k;
   const d=String(l.data);
@@ -315,7 +314,7 @@ function faturaLancada(nome,k){
   const debitos=D.lancamentos.filter(l=>
     ym(l.data)===k && !l.protegido && (l.cartao||'')===nome &&
     l.tipo!=='Entrada' &&
-    (l.categoria==='Cartão' || /fatura/i.test(l.descricao||'')));
+    l.categoria==='Cartão');
   if(!debitos.length) return null;
   /* Marcado no Painel = FOTO do total que o app calculou naquela hora, e esse
      total já tinha abatido os créditos e somado os ajustes que existiam. Se
@@ -1093,9 +1092,14 @@ async function congelarFatura(nome,k,valorForcado){
   const ciclo=cicloDe(nome,k), jan=janelaFatura(nome,k), comp=composicaoFatura(nome,k);
   const terc=somaValores(comp.terceiros)+somaValores(comp.terceiros_diretos||[]);
   const rep=comp.reports.reduce((s,x)=>s+ +x.valor,0);
+  const resumo=resumoFatura(nome,k);
+  if(resumo.fonte==='banco'&&!resumo.conciliada){
+    toast('Fatura não conciliada: '+BRL(resumo.diferenca)+' de diferença. Confira a composição antes de congelar.',6000);
+    return null;
+  }
   const valores=repartirFatura({
     banco:faturaBancoInformada(nome,k),terceiros:terc,reports:rep,
-    modelado:faturaCartaoViva(nome,k),forcado:valorForcado
+    modelado:resumo.propria,forcado:valorForcado
   });
   if(valores.erro){toast(valores.erro+' Confira os valores antes de fechar.',5000);return null;}
   const linha={grupo_id:GRUPO,cartao:nome,competencia:k,fecha:ciclo?.fecha||jan?.fim||null,
