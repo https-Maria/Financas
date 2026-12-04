@@ -20,7 +20,7 @@ const CFG = {
 };
 const sb = createClient(CFG.url, CFG.key);
 
-const APP_VER='v115.0';
+const APP_VER='v115.1';
 
 /* =====================================================================
    ESTADO
@@ -292,7 +292,9 @@ function lancamentoNoCiclo(l,nome,k){
     return l.competencia_fatura===k;
   /* Histórico já lançado não é realocado por uma regra nova. Em faturas
      abertas/futuras, a data da compra é encaixada na janela real do ciclo. */
-  if(temFaturaDeclarada(nome,k)) return ym(l.data)===k;
+  const congelada=D.faturas_fechadas.find(f=>f.cartao===nome &&
+    ['avulsos','reports','ajustes'].some(key=>(f.composicao?.[key]||[]).some(x=>x.id===l.id)));
+  if(congelada) return congelada.competencia===k;
   const j=janelaFatura(nome,k);
   if(!j) return !D.ciclos.some(c=>c.cartao===nome) && ym(l.data)===k;
   const d=String(l.data);
@@ -371,7 +373,7 @@ function assinaturaAtivaNoMes(a,k){
 function vezesNoPeriodo(dia, ini, fim, ativoDesde, canceladoEm){
   const valida = (!ativoDesde || ativoDesde<=fim) && (!canceladoEm || canceladoEm>ini);
   if(!valida) return 0;
-  if(!dia) return 1;
+  if(!dia) return canceladoEm && canceladoEm<fim ? 0 : 1;
   let n=0;
   const a=new Date(ini+'T12:00:00'), b=new Date(fim+'T12:00:00');
   const desde = ativoDesde ? new Date(ativoDesde+'T12:00:00') : null;
@@ -388,7 +390,7 @@ function vezesNoPeriodo(dia, ini, fim, ativoDesde, canceladoEm){
 function vezesAssinaturaAuto(a,k){
   if(k>ym(hoje()) && !a.projetar) return 0;
   const temCiclos=D.ciclos.some(c=>c.cartao===a.cartao);
-  if(!temCiclos) return assinaturaAtivaNoMes(a,k) ? 1 : 0;
+  if(!temCiclos) return assinaturaAtivaNoMes(a,k) && (a.dia || !a.cancelado_em || a.cancelado_em>=k+'-'+String(ultimoDiaDoMes(k)).padStart(2,'0')) ? 1 : 0;
   const j=janelaFatura(a.cartao,k);
   if(!j) return 0;
   return vezesNoPeriodo(+a.dia, j.ini, j.fim, a.ativo_desde, a.cancelado_em);
@@ -481,18 +483,39 @@ function faturaBancoInformada(nome,k){
   return c && c.fatura_competencia===k && c.fatura_atual!=null
     ? +c.fatura_atual : null;
 }
-function faturaCartao(nome,k){
-  const fechada=faturaFechada(nome,k);
-  if(fechada) return +fechada.sua_parte;
-  /* Se o banco informou o total real desta competência, ele manda.
-     O Dueto usa terceiros/Reports só para separar quanto pertence ao casal. */
-  const banco=faturaBancoInformada(nome,k);
-  if(banco!=null){
-    const terc=terceirosCartaoMes(nome,k);
-    const rep=reportsFatura(nome,k).filter(l=>l.tipo!=='Entrada').reduce((s,l)=>s+ +l.valor,0);
-    return Math.max(0,banco-terc-rep);
+/* Uma única divisão serve ao painel, projeção e central de cartões.
+   O valor mapeado é independente do total manual e do pagamento registrado. */
+function resumoFatura(nome,k){
+  const cent=v=>Math.round((+v||0)*100);
+  const snap=faturaFechada(nome,k);
+  if(snap){
+    const total=cent(snap.total_real), propria=cent(snap.sua_parte);
+    return {total:total/100,propria:propria/100,modelado:total/100,
+      diferenca:null,fonte:'historico',conciliada:null};
   }
-  return faturaCartaoViva(nome,k);
+  const terceiro=cent(terceirosCartaoMes(nome,k));
+  const rep=cent(somaValores(reportsFatura(nome,k)));
+  const separados=cent(somaValores(D.terceiros.filter(t=>t.cartao===nome&&t.competencia===mLabel(k))));
+  const modelado=cent(faturaCalculada(nome,k))+cent(somaValores(comprasAVista(nome,k)))-
+    cent(somaValores(creditosCartao(nome,k)))+cent(ajustesFatura(nome,k).reduce((v,l)=>v+(l.tipo==='Entrada'?-1:1)*Number(l.valor),0))+separados+rep;
+  const banco=faturaBancoInformada(nome,k), real=faturaLancada(nome,k);
+  const propria=banco!=null?cent(banco)-terceiro-rep:
+    real?cent(faturaCartaoViva(nome,k)):modelado-terceiro-rep;
+  const total=banco!=null?cent(banco):propria+terceiro+rep;
+  const diferenca=banco!=null?total-modelado:null;
+  return {total:total/100,propria:propria/100,modelado:modelado/100,
+    diferenca:diferenca==null?null:diferenca/100,fonte:banco!=null?'banco':real?'pagamento':'projecao',
+    conciliada:banco!=null&&diferenca===0&&propria>=0};
+}
+function faturaCartao(nome,k){return resumoFatura(nome,k).propria;}
+function pendenciasFaturas(k){
+  return D.cartoes.filter(c=>c.ativo).flatMap(c=>{
+    const comp=+c.dia_venc===1?addM(k,1):k;
+    const r=resumoFatura(c.nome,comp);
+    if(r.fonte==='historico'||(r.total===0&&r.modelado===0))return [];
+    if(r.conciliada)return [];
+    return [{nome:c.nome,comp,...r}];
+  });
 }
 
 /* ---- Central visual de cartões ----
@@ -515,15 +538,7 @@ function terceirosCartaoMes(nome,k){
   const diretos=snap ? (snap.composicao?.terceiros_diretos||[]) : terceirosDiretosFatura(nome,k);
   return Math.round((somaValores(separados)+somaValores(diretos))*100)/100;
 }
-function totalVisualCartao(nome,k){
-  const fechada=faturaFechada(nome,k);
-  if(fechada && fechada.total_real!=null) return +fechada.total_real;
-  const banco=faturaBancoInformada(nome,k);
-  if(banco!=null) return banco;
-  const terc=terceirosCartaoMes(nome,k);
-  const rep=reportsFatura(nome,k).filter(l=>l.tipo!=='Entrada').reduce((s,l)=>s+ +l.valor,0);
-  return faturaCartaoViva(nome,k)+terc+rep;
-}
+function totalVisualCartao(nome,k){return resumoFatura(nome,k).total;}
 function dataCurta(d){
   if(!d) return '—';
   const p=String(d).split('-');
@@ -1367,7 +1382,7 @@ function aindaVaiAcontecer(l){
 function blocosDoMes(k, comPlanejado){
   const cartoes = D.cartoes.length?D.cartoes:[];
   const dias = new Set();
-  D.rendas.filter(r=>r.ativo&&!r.protegida).forEach(r=>dias.add(+r.dia||1));
+  rendaAtiva(k).forEach(r=>dias.add(+r.dia||1));
   D.fixas.filter(f=>f.ativo).forEach(f=>dias.add(+f.dia||1));
   /* Só cria uma gaveta na data do cartão quando existe valor do casal
      naquela fatura. Cartão 100% de terceiro não pode gerar uma gaveta vazia. */
@@ -1389,7 +1404,7 @@ function blocosDoMes(k, comPlanejado){
 
   return ordenados.map(dia=>{
     const ultimo = dia===Math.max(...ordenados);
-    const entradas = D.rendas.filter(r=>r.ativo&&!r.protegida&&noDia(r.dia,dia))
+    const entradas = rendaAtiva(k).filter(r=>noDia(r.dia,dia))
       .map(r=>({desc:r.descricao,valor:+r.valor,quem:r.quem,
                 tipo:'renda',categoria:'Salário/Renda'}));
     const saidas = D.fixas.filter(f=>f.ativo&&noDia(f.dia,dia))
@@ -2043,9 +2058,11 @@ function vPainel(){
   const cats=Object.entries(r.porCat).sort((a,b)=>b[1]-a[1]).slice(0,8);
   const mxc=Math.max(...cats.map(c=>c[1]),1);
 
+  const pendFat=pendenciasFaturas(MREF);
   const passado = MREF < ym(hoje());
   const semDados = r.n===0;
   return head('Painel','Entradas e saídas nas datas de pagamento. Clique num bloco para ver o detalhe.')
+  +(pendFat.length?`<div class="warn" style="margin-bottom:16px"><b>Sobra provisória — faturas a conferir.</b> ${pendFat.map(x=>esc(x.nome)+' '+mLabel(x.comp)+': '+(x.diferenca==null?'sem conciliação bancária':'diferença '+BRL(x.diferenca))).join(' · ')}. <button class="btn alt sm" onclick="go('fatura')">Conferir faturas</button></div>`:'')
   +(passado&&semDados?`<div class="warn" style="margin-bottom:16px">
     <b>Mês sem lançamentos.</b> ${mLabel(MREF)} já passou, mas nada foi registrado —
     então os números abaixo são uma <b>projeção</b> feita a partir das contas fixas e
@@ -5326,13 +5343,13 @@ function vFatura(){
 
   /* O total modelado serve para explicar/projetar; o informado pelo banco,
      quando existe, é o número oficial usado no orçamento. */
-  const totalModelado=snap ? +snap.total_real : faturaCartaoViva(n,comp)+somaTerc+somaReports;
+  const totalModelado=resumoFatura(n,comp).modelado;
   const totalBanco=snap && snap.total_real!=null ? +snap.total_real
     : (bancoInformado!=null ? bancoInformado : totalModelado);
   const divergencia=bancoInformado!=null ? +(bancoInformado-totalModelado).toFixed(2) : null;
   const statusFat=snap?'Fechada':real?'Paga':(ciclo&&ciclo.fecha<hoje()?'Fechada':'Aberta');
   const proj6=Array.from({length:6},(_,i)=>addM(k,i)).map(m=>({
-    k:m,sua:faturaCartao(n,m),terc:terceirosCartaoMes(n,m),
+    k:m,sua:faturaCartao(n,m),total:totalVisualCartao(n,m),terc:terceirosCartaoMes(n,m),
     reports:reportsFatura(n,m).filter(l=>l.tipo!=='Entrada').reduce((s,l)=>s+ +l.valor,0)
   }));
   const terminando=D.parcelamentos.filter(p=>(p.cartao||'')===n && +p.restantes>0)
@@ -5340,6 +5357,7 @@ function vFatura(){
     .filter(x=>x.ms.length && x.ms[x.ms.length-1]>=k && x.ms[x.ms.length-1]<=addM(k,5))
     .sort((a,b)=>a.ms[a.ms.length-1].localeCompare(b.ms[b.ms.length-1]));
   const alertasFat=[];
+  if(divergencia!=null && Math.abs(divergencia)>=0.01) alertasFat.push({c:'warn',t:'Fatura não conciliada: '+BRL(divergencia),d:'Total do banco e composição não coincidem. Não trate a sobra como definitiva.'});
   if(naoIdentificado!=null && Math.abs(naoIdentificado)>0.01)
     alertasFat.push({c:'warn',t:'Há '+BRL(Math.abs(naoIdentificado))+' fora dos cadastros conhecidos',
       d:'Diferença entre o valor lançado e parcelas/assinaturas mapeadas.'});
@@ -5409,7 +5427,7 @@ function vFatura(){
   <div class="panel"><h2>Próximos 6 meses <small>sua parte em destaque · total do banco abaixo</small></h2>
     <div class="v107-forecast">
       ${proj6.map(x=>`<button class="v107-monthcard ${x.k===k?'on':''}" onclick="setMes('${x.k}')">
-        <span>${mLabel(x.k)}</span><b>${BRL(x.sua)}</b><small>banco ${BRL(x.sua+x.terc+x.reports)}</small>
+        <span>${mLabel(x.k)}</span><b>${BRL(x.sua)}</b><small>banco ${BRL(x.total)}</small>
       </button>`).join('')}
     </div>
     ${terminando.length?`<div class="v107-ending"><b>Parcelas que terminam nos próximos 6 meses</b>
@@ -6330,6 +6348,11 @@ function integridadeItens(){
   if(categoriasRendaSaida.length) add('warn',categoriasRendaSaida.length+' saída(s) classificadas como salário/renda',
     'Revise a categoria dos lançamentos. Nenhuma reclassificação foi automática.','lanc');
 
+  D.cartoes.filter(c=>c.ativo&&c.fatura_competencia&&c.fatura_atual!=null).forEach(c=>{
+    const r=resumoFatura(c.nome,c.fatura_competencia);
+    if(r.diferenca!=null&&Math.abs(r.diferenca)>=0.01)
+      add('crit','Fatura bancária não conciliada',c.nome+' '+mLabel(c.fatura_competencia)+': '+BRL(r.diferenca)+' de diferença entre banco e composição.','fatura');
+  });
   const confereBanco=D.cartoes.filter(c=>c.responsavel_fatura_atual==='Banco conferido');
   if(confereBanco.length) add('info','Campo de responsável contém status antigo',
     'O status bancário não será mais gravado no campo de responsável. Revise os cadastros legados.','cad');
@@ -6804,7 +6827,7 @@ if('serviceWorker' in navigator)
         recarregou=true;
         window.location.reload();
       });
-      const reg=await navigator.serviceWorker.register('./sw.js?v=115.0',{updateViaCache:'none'});
+      const reg=await navigator.serviceWorker.register('./sw.js?v=115.1',{updateViaCache:'none'});
       await reg.update();
     }catch(e){}
   });
