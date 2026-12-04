@@ -1,3 +1,4 @@
+import { criarPlanejamentos } from './planejamentos.mjs?v=115.0';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.118.0';
 import {
   mesesDaParcela as mesesDaParcelaCore, parcelaCaiEm as parcelaCaiEmCore,
@@ -19,7 +20,7 @@ const CFG = {
 };
 const sb = createClient(CFG.url, CFG.key);
 
-const APP_VER='v114.1';
+const APP_VER='v115.0';
 
 /* =====================================================================
    ESTADO
@@ -1911,7 +1912,7 @@ const PAGES=[['painel','Painel'],['dash','Dashboard'],['compra','Nova compra'],[
   ['parc','Parcelamentos'],['assin','Assinaturas'],['terc','Terceiros'],
   ['cal','Calendário'],['proj','Projeção'],['amort','Amortização'],['casa','Projeções Casa'],
   ['cad','Cadastros'],['metas','Metas'],['backup','Cópias'],['log','Atividade'],['integridade','Integridade dos dados'],['fatura','Fatura'],['notas','Bloco de notas'],
-  ['extrato','Extrato']];
+  ['extrato','Extrato'],['especial','Planejamentos Especiais']];
 
 /* Navegação v91: cinco destinos principais sempre visíveis.
    O restante fica num menu único, organizado por contexto. */
@@ -1919,7 +1920,7 @@ const MENU_FIXO=['painel','extrato','lanc','cal','metas'];
 const MENU_GRUPOS=[
   ['Compromissos',['fatura','parc','assin','terc']],
   ['Analisar',['dash','proj','amort','casa']],
-  ['Organizar',['notas']],
+  ['Organizar',['notas','especial']],
   ['Ferramentas',['compra','cad','integridade','backup','log']]];
 const MENU_CONFIG=['cad','backup','log'];
 const rotulo=id=>(PAGES.find(p=>p[0]===id)||[,id])[1];
@@ -6376,8 +6377,9 @@ function vIntegridade(){
   </div>`;
 }
 
+const vEspecial=criarPlanejamentos({sb,grupo:()=>GRUPO,demo:()=>DEMO_MODE,esc,BRL,hoje,toast,render:()=>{if(CUR==='especial')render();}});
 const VIEWS={painel:vPainel,dash:vDash,fatura:vFatura,compra:vCompra,lanc:vLanc,parc:vParc,assin:vAssin,
-             terc:vTerc,cal:vCal,proj:vProj,amort:vAmort,casa:vCasa,cad:vCad,metas:vMetas,backup:vBackup,log:vLog,integridade:vIntegridade,notas:vNotas,extrato:vExtrato};
+             terc:vTerc,cal:vCal,proj:vProj,amort:vAmort,casa:vCasa,cad:vCad,metas:vMetas,backup:vBackup,log:vLog,integridade:vIntegridade,notas:vNotas,extrato:vExtrato,especial:()=>vEspecial()};
 
 function entrarDemo(){
   if(DEMO_MODE) return;
@@ -6802,7 +6804,7 @@ if('serviceWorker' in navigator)
         recarregou=true;
         window.location.reload();
       });
-      const reg=await navigator.serviceWorker.register('./sw.js?v=114.1',{updateViaCache:'none'});
+      const reg=await navigator.serviceWorker.register('./sw.js?v=115.0',{updateViaCache:'none'});
       await reg.update();
     }catch(e){}
   });
