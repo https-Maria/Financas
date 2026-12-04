@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs';
  * de navegação mínimo e dados demonstrativos estritamente fictícios.
  * Não testa CSS, cliques ou login real (ver tests/ui-smoke.spec.mjs).
  */
-import { criarPlanejamentos } from '../planejamentos.mjs';
+const planejamentos=readFileSync(new URL('../planejamentos.mjs',import.meta.url),'utf8').replaceAll('export function','function');
 
 const app = readFileSync(new URL('../app.js', import.meta.url), 'utf8')
   .replace(/^import \{ criarPlanejamentos \} from [^\n]+\n/, '')
@@ -70,8 +70,8 @@ return resultado;`;
 test('todas as 19 views renderizam em quatro competências com dados fictícios', () => {
   assert.doesNotMatch(app, /^import /m, 'Imports do browser precisam ser isolados no teste');
   const runner = new Function(
-    'window','navigator','localStorage','document','createClient','titles','criarPlanejamentos',
-    core + '\n' + aliases + '\n' + notas + '\n' + app + '\n' + script
+    'window','navigator','localStorage','document','createClient','titles',
+    planejamentos + '\n' + core + '\n' + aliases + '\n' + notas + '\n' + app + '\n' + script
   );
   const result = runner(
     { addEventListener() {}, scrollTo() {}, crypto: {} },
@@ -80,15 +80,15 @@ test('todas as 19 views renderizam em quatro competências com dados fictícios'
     { getElementById() { return null; }, addEventListener() {},
       documentElement: { getAttribute() { return 'light'; } } },
     () => ({auth: {onAuthStateChange() {}}}),
-    titles, criarPlanejamentos
+    titles
   );
   assert.equal(result.length, 76);
   assert.deepEqual(result.filter(x => !x.ok), []);
 });
 
 test('faturas: terceiros, valor oficial antigo, pagamento e cancelamento sem dia', () => {
-  const runner = new Function('window','navigator','localStorage','document','createClient','criarPlanejamentos',
-    core+'\n'+aliases+'\n'+notas+'\n'+app+'\n'+`
+  const runner = new Function('window','navigator','localStorage','document','createClient',
+    planejamentos+'\n'+core+'\n'+aliases+'\n'+notas+'\n'+app+'\n'+`
     D=criarDadosDemo(); DEMO_MODE=true;
     D.cartoes=[{nome:'QA',ativo:true,dia_venc:20}];
     D.ciclos=[{cartao:'QA',competencia:'2026-11',fecha:'2026-10-25'},
@@ -122,6 +122,6 @@ test('faturas: terceiros, valor oficial antigo, pagamento e cancelamento sem dia
   const got=runner({addEventListener(){},scrollTo(){},crypto:{}},{onLine:true,platform:'QA'},
     {getItem(){return null;},setItem(){},removeItem(){}},
     {getElementById(){return null;},addEventListener(){},documentElement:{getAttribute(){return 'light';}}},
-    ()=>({auth:{onAuthStateChange(){}}}),criarPlanejamentos);
+    ()=>({auth:{onAuthStateChange(){}}}));
   assert.deepEqual(got,[140000,10000,100000,20000,-20000,1,true,true,10000,false]);
 });
