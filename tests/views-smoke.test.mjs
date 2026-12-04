@@ -8,7 +8,10 @@ import { readFileSync } from 'node:fs';
  * de navegação mínimo e dados demonstrativos estritamente fictícios.
  * Não testa CSS, cliques ou login real (ver tests/ui-smoke.spec.mjs).
  */
+import { criarPlanejamentos } from '../planejamentos.mjs';
+
 const app = readFileSync(new URL('../app.js', import.meta.url), 'utf8')
+  .replace(/^import \{ criarPlanejamentos \} from [^\n]+\n/, '')
   .replace(/^import \{ createClient \} from [^\n]+\n/, '')
   .replace(/^import \{[\s\S]+?\} from '\.\/finance-core\.mjs\?v=113\.0';\n/, '')
   .replace(/^import \{[\s\S]+?\} from '\.\/notas-editor\.mjs\?v=114\.0';\n/, '')
@@ -67,7 +70,7 @@ return resultado;`;
 test('todas as 19 views renderizam em quatro competências com dados fictícios', () => {
   assert.doesNotMatch(app, /^import /m, 'Imports do browser precisam ser isolados no teste');
   const runner = new Function(
-    'window','navigator','localStorage','document','createClient','titles',
+    'window','navigator','localStorage','document','createClient','titles','criarPlanejamentos',
     core + '\n' + aliases + '\n' + notas + '\n' + app + '\n' + script
   );
   const result = runner(
@@ -77,8 +80,48 @@ test('todas as 19 views renderizam em quatro competências com dados fictícios'
     { getElementById() { return null; }, addEventListener() {},
       documentElement: { getAttribute() { return 'light'; } } },
     () => ({auth: {onAuthStateChange() {}}}),
-    titles
+    titles, criarPlanejamentos
   );
   assert.equal(result.length, 76);
   assert.deepEqual(result.filter(x => !x.ok), []);
+});
+
+test('faturas: terceiros, valor oficial antigo, pagamento e cancelamento sem dia', () => {
+  const runner = new Function('window','navigator','localStorage','document','createClient','criarPlanejamentos',
+    core+'\n'+aliases+'\n'+notas+'\n'+app+'\n'+`
+    D=criarDadosDemo(); DEMO_MODE=true;
+    D.cartoes=[{nome:'QA',ativo:true,dia_venc:20}];
+    D.ciclos=[{cartao:'QA',competencia:'2026-11',fecha:'2026-10-25'},
+      {cartao:'QA',competencia:'2026-12',fecha:'2026-11-25'},
+      {cartao:'QA',competencia:'2027-01',fecha:'2026-12-22'}];
+    D.faturas_fechadas=[]; D.assinatura_excecoes=[];
+    D.assinaturas=[{id:'cancel',cartao:'QA',dia:null,valor:90,projetar:true,cancelado_em:'2026-11-05'}];
+    D.parcelamentos=[{id:'p',cartao:'QA',valor_parcela:60,restantes:1,competencias:['2026-12'],responsavel:'Casal'}];
+    D.terceiros=[{cartao:'QA',competencia:'12/2026',pessoa:'Terceiro',valor:250}];
+    D.rendas=[{ativo:true,valor:1000,dia:20,quem:'Casal',descricao:'Renda'},
+      {ativo:true,valor:400,dia:20,quem:'Casal',descricao:'Encerrada',encerra_em:'2026-12-01'}];
+    D.fixas=[{ativo:true,valor:100,dia:20,descricao:'Fixa'}];
+    const l=(id,valor,quem,categoria='Compras',data='2026-11-09')=>({id,cartao:'QA',valor,quem,categoria,data,tipo:'Saída',descricao:id});
+    D.lancamentos=[l('compra fatura QA',40,'Maria'),l('terceiro',1000,'Mãe'),l('juros',50,'Mãe','Ajuste Fatura')];
+    const k='2026-12',v=()=>resumoFatura('QA',k),c=n=>Math.round(n*100);
+    const a=v(), dia=blocosDoMes(k,false).find(b=>b.dia===20);
+    D.cartoes[0].fatura_atual=1200;D.cartoes[0].fatura_competencia=k;
+    const b=v(),pend=pendenciasFaturas(k);
+    D.cartoes[0].fatura_atual=1400;
+    const final=v();
+    const pago=l('Fatura QA',100,'Casal','Cartão','2026-12-20');
+    D.lancamentos.push(pago);
+    const afterPayment=v();
+    D.faturas_fechadas=[{cartao:'QA',competencia:k,total_real:1400,sua_parte:100,
+      composicao:{avulsos:[{id:'compra fatura QA'}]}}];
+    D.lancamentos[0].competencia_fatura='2027-01';
+    return [c(a.total),c(a.propria),c(dia.tIn),c(dia.tOut),c(b.diferenca),pend.length,
+      final.conciliada,afterPayment.conciliada,c(v().propria),
+      lancamentoNoCiclo(D.lancamentos[0],'QA','2027-01')];
+    `);
+  const got=runner({addEventListener(){},scrollTo(){},crypto:{}},{onLine:true,platform:'QA'},
+    {getItem(){return null;},setItem(){},removeItem(){}},
+    {getElementById(){return null;},addEventListener(){},documentElement:{getAttribute(){return 'light';}}},
+    ()=>({auth:{onAuthStateChange(){}}}),criarPlanejamentos);
+  assert.deepEqual(got,[140000,10000,100000,20000,-20000,1,true,true,10000,false]);
 });
