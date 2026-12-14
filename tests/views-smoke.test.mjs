@@ -125,3 +125,24 @@ test('faturas: terceiros, valor oficial antigo, pagamento e cancelamento sem dia
     ()=>({auth:{onAuthStateChange(){}}}));
   assert.deepEqual(got,[140000,10000,100000,20000,-20000,1,true,true,10000,false]);
 });
+
+test('gaveta de reserva mantém competência da fatura e não duplica mês', () => {
+  const runner = new Function('window','navigator','localStorage','document','createClient',
+    planejamentos+'\n'+core+'\n'+aliases+'\n'+notas+'\n'+app+'\n'+`
+    D=criarDadosDemo(); DEMO_MODE=true;
+    const k=ym(hoje()),prox=addM(k,1);
+    D.cartoes=[{nome:'QA',ativo:true,dia_venc:1}];
+    D.lancamentos=[];D.parcelamentos=[];D.assinaturas=[];D.terceiros=[];D.faturas_fechadas=[];D.ciclos=[];
+    const it={tipo:'reserva',cartao:'QA',competencia:prox,desc:'Reserva QA',categoria:'Cartão',valor:982.27,quem:'Casal'};
+    const l=montaLanc(it,k,31);
+    D.lancamentos.push(l);
+    return [l.competencia_fatura===prox, faturaLancada('QA',k)===null,
+      faturaLancada('QA',prox).valor, mesDeCaixa(l)===k,
+      lancDoItem(it,k).valor];
+    `);
+  const got=runner({addEventListener(){},scrollTo(){},crypto:{}},{onLine:true,platform:'QA'},
+    {getItem(){return null;},setItem(){},removeItem(){}},
+    {getElementById(){return null;},addEventListener(){},documentElement:{getAttribute(){return 'light';}}},
+    ()=>({auth:{onAuthStateChange(){}}}));
+  assert.deepEqual(got,[true,true,982.27,true,982.27]);
+});
