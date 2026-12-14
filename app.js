@@ -20,7 +20,7 @@ const CFG = {
 };
 const sb = createClient(CFG.url, CFG.key);
 
-const APP_VER='v115.1';
+const APP_VER='v115.2';
 
 /* =====================================================================
    ESTADO
@@ -282,9 +282,12 @@ function mesesEntre(a,b){const[ay,am]=a.split('-').map(Number),[by,bm]=b.split('
    Entrada, categoria Cartão. SEMPRE abate, esteja a fatura vindo do cálculo
    ou de um total declarado. É a mesma tela de sempre, só a direção muda:
    Saída = uma cobrança; Entrada = o contrário de uma cobrança. */
+function competenciaPagamento(l){
+  return /^\d{4}-\d{2}$/.test(l.competencia_fatura||'') ? l.competencia_fatura : ym(l.data);
+}
 function temFaturaDeclarada(nome,k){
   return D.lancamentos.some(l=>
-    ym(l.data)===k && !l.protegido && (l.cartao||'')===nome &&
+    competenciaPagamento(l)===k && !l.protegido && (l.cartao||'')===nome &&
     l.tipo!=='Entrada' && l.categoria==='Cartão');
 }
 function lancamentoNoCiclo(l,nome,k){
@@ -312,7 +315,7 @@ function faturaLancada(nome,k){
      do mesmo mês já entram abatidos no valor, pra tela mostrar o número
      final certo. */
   const debitos=D.lancamentos.filter(l=>
-    ym(l.data)===k && !l.protegido && (l.cartao||'')===nome &&
+    competenciaPagamento(l)===k && !l.protegido && (l.cartao||'')===nome &&
     l.tipo!=='Entrada' &&
     l.categoria==='Cartão');
   if(!debitos.length) return null;
@@ -1089,7 +1092,12 @@ async function congelarFatura(nome,k,valorForcado){
   if(DEMO_MODE){toast('Modo demo: nenhuma alteração é salva.',3000);return null;}
   if(FALTANDO.includes('faturas_fechadas')) return null;
   const existente=faturaFechada(nome,k); if(existente) return existente;
-  const ciclo=cicloDe(nome,k), jan=janelaFatura(nome,k), comp=composicaoFatura(nome,k);
+  const ciclo=cicloDe(nome,k), jan=janelaFatura(nome,k);
+  if((ciclo?.fecha||jan?.fim||'')>hoje()){
+    toast('Fatura ainda aberta. Aguarde o fechamento antes de marcar como paga.',5000);
+    return null;
+  }
+  const comp=composicaoFatura(nome,k);
   const terc=somaValores(comp.terceiros)+somaValores(comp.terceiros_diretos||[]);
   const rep=comp.reports.reduce((s,x)=>s+ +x.valor,0);
   const resumo=resumoFatura(nome,k);
@@ -1259,6 +1267,7 @@ function montaLanc(it, k, dia){
           tipo: it.tipo==='renda' ? 'Entrada' : 'Saída',
           quem: it.quem||'Casal',
           cartao: it.cartao||null,
+           ...(it.tipo==='cartao'||it.tipo==='reserva' ? {competencia_fatura:it.competencia||k}:{}),
           valor: +it.valor,
           status: 'Confirmado',
           protegido: false, beneficio: false,
@@ -1464,6 +1473,8 @@ function blocosDoMes(k, comPlanejado){
    mês anterior — mesmo que o lançamento esteja datado no dia 1. */
 function mesDeCaixa(l){
   // Somente o pagamento da fatura usa a reserva do mês anterior.
+  if(l.cartao&&venceNoDia1(l.cartao)&&l.categoria==='Cartão'&&l.tipo==='Saída'&&/^\d{4}-\d{2}$/.test(l.competencia_fatura||''))
+    return addM(l.competencia_fatura,-1);
   return mesDeCaixaCore(l,!!l.cartao && venceNoDia1(l.cartao));
 }
 
@@ -6831,7 +6842,7 @@ if('serviceWorker' in navigator)
         recarregou=true;
         window.location.reload();
       });
-      const reg=await navigator.serviceWorker.register('./sw.js?v=115.1',{updateViaCache:'none'});
+      const reg=await navigator.serviceWorker.register('./sw.js?v=115.2',{updateViaCache:'none'});
       await reg.update();
     }catch(e){}
   });
