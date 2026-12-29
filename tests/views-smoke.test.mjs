@@ -146,3 +146,30 @@ test('gaveta de reserva mantém competência da fatura e não duplica mês', () 
     ()=>({auth:{onAuthStateChange(){}}}));
   assert.deepEqual(got,[true,true,982.27,true,982.27]);
 });
+
+test('lembrete dia 5 usa competência atual, exclui terceiros alheios e não muda gavetas', () => {
+  const runner = new Function('window','navigator','localStorage','document','createClient',
+    planejamentos+'\n'+core+'\n'+aliases+'\n'+notas+'\n'+app+'\n'+`
+    D=criarDadosDemo(); DEMO_MODE=true;
+    const k='2027-01';
+    D.cartoes=[{nome:'BB Jéssica',ativo:true,dia_venc:1}];D.ciclos=[];D.faturas_fechadas=[];
+    D.lancamentos=[];D.parcelamentos=[];D.assinatura_excecoes=[];
+    D.assinaturas=[{descricao:'Disney+',valor:29.9,projetar:true,ativo_desde:'2026-12-04'}];
+    D.terceiros=[
+      {cartao:'BB Jéssica',competencia:'01/2027',pessoa:'Mãe',valor:100,valor_recebido:30},
+      {cartao:'BB Jéssica',competencia:'02/2027',pessoa:'Mãe',valor:200},
+      {cartao:'BB Jéssica',competencia:'01/2027',pessoa:'Victor',valor:250},
+      {cartao:'BB Elo',competencia:'01/2027',pessoa:'Mãe',valor:500}];
+    const before=JSON.stringify(blocosDoMes(k,false)),c=cobrancaMaeDia5(k);
+    const html=blocoCobrancaMae(k);
+    const after=JSON.stringify(blocosDoMes(k,false));
+    D.terceiros.push({cartao:null,competencia:'01/2027',pessoa:'Mãe',descricao:'Disney+',valor:29.9,valor_recebido:29.9});
+    const d=cobrancaMaeDia5(k);
+    return [c.cartao,c.cartaoFalta,c.disney,c.total,before===after,html.includes('Cobrar mãe'),d.total,cobrancaMaeDia5('2026-12')===null];
+    `);
+  const got=runner({addEventListener(){},scrollTo(){},crypto:{}},{onLine:true,platform:'QA'},
+    {getItem(){return null;},setItem(){},removeItem(){}},
+    {getElementById(){return null;},addEventListener(){},documentElement:{getAttribute(){return 'light';}}},
+    ()=>({auth:{onAuthStateChange(){}}}));
+  assert.deepEqual(got,[100,70,29.9,99.9,true,true,70,true]);
+});
