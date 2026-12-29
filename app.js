@@ -20,7 +20,7 @@ const CFG = {
 };
 const sb = createClient(CFG.url, CFG.key);
 
-const APP_VER='v115.2';
+const APP_VER='v115.3';
 
 /* =====================================================================
    ESTADO
@@ -2062,6 +2062,46 @@ function ultimoMesParcela(){
     }});
   return ult?mLabel(ult):'—';
 }
+
+/* Cobrança combinada do dia 5: lembrete, não é receita do casal.
+   Usa a competência do mês de cobrança (não a reserva da fatura seguinte). */
+function cobrancaMaeDia5(k){
+  if(k<'2027-01') return null;
+  const mae=p=>String(p||'').trim().toLocaleLowerCase('pt-BR')==='mãe';
+  const nome='BB Jéssica', comp=mLabel(k);
+  const separados=D.terceiros.filter(t=>t.cartao===nome&&t.competencia===comp&&mae(t.pessoa));
+  const snap=faturaFechada(nome,k);
+  const diretos=(snap?(snap.composicao?.terceiros_diretos||[]):terceirosDiretosFatura(nome,k))
+    .filter(t=>mae(t.pessoa));
+  // Valores diretamente lançados não têm baixa individual na tabela de terceiros.
+  const cent=v=>Math.round((+v||0)*100);
+  const cartao=separados.reduce((s,t)=>s+cent(t.valor),0)+diretos.reduce((s,t)=>s+cent(t.valor),0);
+  const rec=separados.reduce((s,t)=>s+cent(valorRecebidoTerc(t)),0);
+  const disneyReg=D.terceiros.filter(t=>!t.cartao&&mae(t.pessoa)&&/disney/i.test(t.descricao||'')&&
+    (t.competencia?compTercK(t.competencia)===k:String(t.previsao||'').slice(0,7)===k));
+  const disney=disneyReg.length?disneyReg.reduce((s,t)=>s+cent(t.valor),0):
+    D.assinaturas.filter(a=>!a.cartao&&/^disney\s*\+?$/i.test(String(a.descricao||'').trim())&&assinaturaAtivaNoMes(a,k))
+      .reduce((s,a)=>s+cent(a.valor),0);
+  const disneyRec=disneyReg.reduce((s,t)=>s+cent(valorRecebidoTerc(t)),0);
+  const cartaoFalta=Math.max(0,cartao-rec),disneyFalta=Math.max(0,disney-disneyRec);
+  return {cartao:cartao/100,cartaoFalta:cartaoFalta/100,disney:disney/100,disneyFalta:disneyFalta/100,
+    total:(cartaoFalta+disneyFalta)/100,semBaixaDireta:diretos.length>0,disneyPrevisto:disney>0&&!disneyReg.length};
+}
+function blocoCobrancaMae(k){
+  const c=cobrancaMaeDia5(k);
+  if(!c||(!c.cartao&&!c.disney))return '';
+  const prazo=k+'-05', status=c.total===0?'Recebido':prazo<hoje()?'Conferir recebimento':prazo===hoje()?'Cobrar hoje':'Cobrar dia 05';
+  return `<div class="panel" style="margin-bottom:12px">
+    <h2>Cobrar mãe — dia 05 <small>${mLabel(k)} · ${status}</small></h2>
+    <div class="pbody">
+      <div class="dline"><span>BB Jéssica · competência ${mLabel(k)}</span><b>${BRL(c.cartaoFalta)}</b></div>
+      <div class="dline"><span>Disney+ · mensalidade${c.disneyPrevisto?' prevista':''}</span><b>${BRL(c.disneyFalta)}</b></div>
+      <div class="dline"><span><b>Total a cobrar / conferir</b></span><b style="color:var(--amber)">${BRL(c.total)}</b></div>
+      <p class="note">Lembrete separado das entradas e saídas das gavetas. ${c.semBaixaDireta?'Compras diretas da mãe: confira o repasse antes de cobrar. ':''}${c.disneyPrevisto?'Disney+: confirme a cobrança e o recebimento. ':''}Não inclui Elo, Visa, Victor ou saldo de outros meses.</p>
+      <button class="btn alt sm" onclick="go('terc')">Ver terceiros e recebimentos</button>
+    </div></div>`;
+}
+
 function vPainel(){
   const f=fluxo(12,null,MREF), mes=f[0], r=realizado(MREF);
   const meses=mesesDisponiveis();
@@ -2177,6 +2217,7 @@ function vPainel(){
        Amortização e o Dashboard continuam usando a aba Saldo.`
     : `Só o que é certo: renda contra conta fixa e fatura de cartão. É daqui que sai o saldo do mês.
        Gasto avulso não entra aqui — veja na aba <b>Planejamento</b> ou em <b>Extrato</b>.`}</p>
+  ${blocoCobrancaMae(MREF)}
   <div class="dayflow">
   ${comAcum.map(b=>`
     <details class="day" ${GAVETAS_ABERTAS.has(MREF+':'+b.dia)?'open':''} ontoggle="gavetaToggle(${b.dia},this.open)">
@@ -6842,7 +6883,7 @@ if('serviceWorker' in navigator)
         recarregou=true;
         window.location.reload();
       });
-      const reg=await navigator.serviceWorker.register('./sw.js?v=115.2',{updateViaCache:'none'});
+      const reg=await navigator.serviceWorker.register('./sw.js?v=115.3',{updateViaCache:'none'});
       await reg.update();
     }catch(e){}
   });
